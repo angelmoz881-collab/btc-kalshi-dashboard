@@ -751,7 +751,10 @@ def get_extended_candles(granularity=900, hours=180):
         start = cursor_end - pd.Timedelta(minutes=interval_minutes * size)
         intervals.append((start, cursor_end))
         remaining -= size
-        cursor_end = start - pd.Timedelta(minutes=interval_minutes)
+        # Keep chunk boundaries contiguous. Coinbase candle endpoints are inclusive;
+        # overlapping boundary candles are deduplicated below. Subtracting one
+        # interval here creates avoidable holes in the 180-hour history.
+        cursor_end = start
 
     def fetch_interval(pair):
         start, stop = pair
@@ -778,8 +781,15 @@ def get_extended_candles(granularity=900, hours=180):
         raise ValueError("Extended 15-minute BTC history is unavailable")
     out = pd.concat(chunks, ignore_index=True)
     out = out.drop_duplicates("time").sort_values("time").tail(target_bars).reset_index(drop=True)
-    if len(out) < target_bars:
-        raise ValueError(f"Only {len(out)} of {target_bars} requested historical candles returned")
+    # Public candle APIs can omit a small number of intervals during pagination.
+    # A near-complete history is still valid for the 15m model; do not take the
+    # entire live dashboard offline because a few old candles are unavailable.
+    minimum_bars = max(45, int(math.ceil(target_bars * 0.95)))
+    if len(out) < minimum_bars:
+        raise ValueError(
+            f"Only {len(out)} of {target_bars} requested historical candles returned "
+            f"(minimum usable history: {minimum_bars})"
+        )
     return out
 
 
@@ -2456,10 +2466,12 @@ def _render_live_dashboard_inner():
         # Separate native 15-minute feed drives BTC directional predictability.
         # Load 180 hours (720 candles) using paginated Coinbase requests.
         candles_15m = get_extended_candles(900, 180)
-        if len(candles_15m) < 720:
+        # Allow up to 5% missing historical bars; the candle feed validates
+        # this threshold too. The model still receives the full available 180h window.
+        if len(candles_15m) < 684:
             raise ValueError(
                 f"Only {len(candles_15m)} native 15-minute candles returned; "
-                "need at least 720 candles (180 hours)"
+                "need at least 684 usable candles (95% of the 180-hour target)"
             )
         st.session_state["_last_good_candles_15m"] = candles_15m.copy()
         if len(candles) < 10:
