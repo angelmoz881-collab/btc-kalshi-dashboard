@@ -2336,11 +2336,11 @@ with st.sidebar:
     refresh_mode = st.selectbox(
         "Analysis update speed",
         ["Fast · 5s", "Balanced · 10s", "Eco · 15s", "Paused"],
-        index=1,
-        help="Predictions/whale analysis update in their own fragment. BTC spot and Kalshi quotes have separate refresh schedules; the chart uses a browser WebSocket.",
+        index=0,
+        help="Defaults to a 5-second analysis refresh. BTC spot and Kalshi quotes have separate refresh schedules; the chart price itself streams directly over a browser WebSocket.",
     )
     live_run_every = {"Fast · 5s": 5, "Balanced · 10s": 10, "Eco · 15s": 15, "Paused": None}[refresh_mode]
-    st.caption("Independent updates: BTC chart on WebSocket ticks; spot strip every 2s; Kalshi quotes every 4s; models at the selected interval. Countdown updates each second.")
+    st.caption("Automatic updates: live BTC chart on WebSocket ticks; BTC spot cache refreshes every 1s when requested; Kalshi quotes every 4s; analysis defaults to every 5s. Countdown updates each second.")
     st.markdown("---")
     st.markdown("**Signal controls**")
     min_edge = st.slider("Minimum model edge (percentage points)", 1, 20, 5)
@@ -4013,7 +4013,8 @@ def render_independent_btc_chart():
         #pd-discount .pd-label{color:#6ee7b7}
         #pd-equilibrium-label{position:absolute;right:5px;top:-16px;color:#e2e8f0;background:#0b0b11cc;padding:1px 4px;border-radius:3px;font-size:10px}
         #status{position:absolute;top:9px;left:12px;pointer-events:none;background:#120e16d9;
-          border:1px solid #56303a;border-radius:8px;padding:6px 9px;font-size:12px;z-index:2}
+          border:1px solid #56303a;border-radius:8px;padding:6px 9px;font-size:12px;z-index:2;
+          transition:color .16s ease,border-color .16s ease}
         #reset-view{position:absolute;top:9px;right:70px;z-index:3;background:#211925;color:#d9e3f1;border:1px solid #56303a;border-radius:6px;padding:5px 8px;cursor:pointer}
         #error{color:#ff9eaa;padding:15px;display:none}
         </style></head><body>
@@ -4282,7 +4283,237 @@ def render_independent_btc_chart():
           let liveSocket=null, reconnectTimer=null, closedByPage=false;
           let polling=false, lastHistorySync=0, lastHistoryError='';
           let lastTickSeconds=0, lastTickPrice=null;
-          function status(message){statusNode.textContent='COINBASE BTC/USD · '+data.timeframe+' · '+message;}
+          let displayedTickerPrice=null, tickerAnimation=null;
+          function status(message){
+            statusNode.textContent='COINBASE BTC/USD · '+data.timeframe+' · '+message;
+            statusNode.style.color='#d9e3f1';
+            statusNode.style.borderColor='#56303a';
+          }
+          // Smooth visible quote interpolation is display-only; candle data and
+          // model calculations continue to use the actual exchange ticks.
+          function showLiveTicker(price){
+            const start=displayedTickerPrice===null?price:displayedTickerPrice;
+            const direction=price>=start?'up':'down';
+            const began=performance.now(), duration=180;
+            if(tickerAnimation) cancelAnimationFrame(tickerAnimation);
+            statusNode.style.color=direction==='up'?'#6ee7b7':'#fda4af';
+            statusNode.style.borderColor=direction==='up'?'#236b55':'#7f3445';
+            function frame(now){
+              const progress=Math.min(1,(now-began)/duration);
+              const eased=1-Math.pow(1-progress,3);
+              const value=start+(price-start)*eased;
+              statusNode.textContent='COINBASE BTC/USD · '+data.timeframe+' · LIVE           function redrawOverlays(){
+            emaSeries.forEach((series,i)=>{
+              const period=i===0?5:15, alpha=2/(period+1);
+              let average=null;
+              const points=data.bars.map(b=>{
+                average=average===null?b.close:alpha*b.close+(1-alpha)*average;
+                return {time:b.time,value:average};
+              });
+              series.setData(points);
+            });
+          }
+          function updateFromTrade(price,timestamp){
+            if(!Number.isFinite(price)||price<=0||!Number.isFinite(timestamp)) return;
+            const t=Math.floor(timestamp/bucketSec)*bucketSec;
+            const bars=data.bars;
+            const last=bars[bars.length-1];
+            // Ignore duplicated/out-of-order ticker messages; don't rewrite a newer close.
+            if(!last||t<last.time||timestamp<lastTickSeconds) return;
+            const newBucket=t>last.time;
+            const previous=newBucket?chart.timeScale().getVisibleLogicalRange():null;
+            const oldCount=bars.length;
+            if(newBucket){
+              const next={time:t,open:last.close,high:Math.max(last.close,price),
+                low:Math.min(last.close,price),close:price};
+              bars.push(next);
+              if(bars.length>300) bars.shift();
+              // update() appends a new candle without resetting the complete series.
+              main.update(data.style==='Candles'?next:{time:t,value:price});
+              if(previous){
+                const span=previous.to-previous.from;
+                const viewingLatest=previous.to>=oldCount-0.5;
+                const shifted=bars.length===oldCount?1:0;
+                const to=viewingLatest?previous.to+1-shifted:previous.to-shifted;
+                if(span>0) chart.timeScale().setVisibleLogicalRange({from:to-span,to});
+              }
+            }else{
+              last.high=Math.max(last.high,price);
+              last.low=Math.min(last.low,price);
+              last.close=price;
+              main.update(data.style==='Candles'?last:{time:t,value:price});
+            }
+            redrawOverlays();
+            updatePremiumDiscount();
+            if(newBucket) saveView(chart.timeScale().getVisibleLogicalRange());
+            lastTickPrice=price;
+            lastTickSeconds=timestamp;
+            showLiveTicker(price);
+          }
+          function connectLive(){
+            if(closedByPage || (liveSocket && (liveSocket.readyState===0||liveSocket.readyState===1))) return;
+            try{
+              const socket=new WebSocket('wss://ws-feed.exchange.coinbase.com');
+              liveSocket=socket;
+              socket.onopen=()=>{
+                socket.send(JSON.stringify({type:'subscribe',product_ids:['BTC-USD'],channels:['ticker']}));
+                status('CONNECTED · awaiting ticks');
+              };
+              socket.onmessage=event=>{
+                try{
+                  const msg=JSON.parse(event.data);
+                  if(msg.type!=='ticker'||msg.product_id!=='BTC-USD') return;
+                  const p=Number(msg.price), t=Date.parse(msg.time)/1000;
+                  updateFromTrade(p,t);
+                }catch(_){}
+              };
+              socket.onerror=()=>{status('RECONNECTING');};
+              socket.onclose=()=>{
+                liveSocket=null;
+                if(!closedByPage){
+                  status('RECONNECTING');
+                  clearTimeout(reconnectTimer);
+                  reconnectTimer=setTimeout(connectLive,3000);
+                }
+              };
+            }catch(_){
+              status('RECONNECTING');
+              reconnectTimer=setTimeout(connectLive,5000);
+            }
+          }
+          async function pollCandles(){
+            if(polling || document.hidden) return;
+            polling=true;
+            try{
+              // Fetch recent closed candles to synchronize the bars after missing ticks.
+              const controller=new AbortController();
+              const timeout=setTimeout(()=>controller.abort(),10000);
+              let raw;
+              try{
+                const response=await fetch(
+                  'https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=60',
+                  {cache:'no-store',signal:controller.signal});
+                if(!response.ok) throw new Error('Candle HTTP '+response.status);
+                raw=await response.json();
+              }finally{clearTimeout(timeout);}
+              if(!Array.isArray(raw)||raw.length<2) throw new Error('Candle history unavailable');
+              const minuteBars=raw.map(row=>({
+                time:Number(row[0]),low:Number(row[1]),high:Number(row[2]),
+                open:Number(row[3]),close:Number(row[4])
+              })).filter(b=>[b.time,b.low,b.high,b.open,b.close].every(Number.isFinite))
+                .sort((a,b)=>a.time-b.time);
+              const levels=calculateLevels(minuteBars);
+              if(levels) setLevels(levels.support,levels.resistance);
+              const grouped=new Map();
+              for(const b of minuteBars){
+                const t=Math.floor(b.time/bucketSec)*bucketSec;
+                if(!grouped.has(t)) grouped.set(t,{time:t,open:b.open,high:b.high,low:b.low,close:b.close});
+                else{
+                  const bar=grouped.get(t);
+                  bar.high=Math.max(bar.high,b.high);
+                  bar.low=Math.min(bar.low,b.low);
+                  bar.close=b.close;
+                }
+              }
+              const snapshot=[...grouped.values()].sort((a,b)=>a.time-b.time);
+              if(snapshot.length<2) throw new Error('Insufficient historical candles');
+              // Merge by candle timestamp. Preserve old history, since Coinbase REST
+              // may only return a shorter window (especially on 15m/1h charts).
+              // Keep the most recent ticker close instead of reverting to delayed REST.
+              const merged=new Map(data.bars.map(b=>[b.time,{...b}]));
+              const liveBucket=lastTickSeconds>0
+                ?Math.floor(lastTickSeconds/bucketSec)*bucketSec:null;
+              for(const bar of snapshot){
+                const prior=merged.get(bar.time);
+                if(bar.time===liveBucket && prior){
+                  merged.set(bar.time,{
+                    ...bar, high:Math.max(bar.high,prior.high),
+                    low:Math.min(bar.low,prior.low),close:lastTickPrice
+                  });
+                }else if(bar.time!==liveBucket){
+                  merged.set(bar.time,bar);
+                }else{
+                  merged.set(bar.time,bar);
+                }
+              }
+              const reconciled=[...merged.values()].sort((a,b)=>a.time-b.time).slice(-300);
+              if(reconciled.length<2) throw new Error('Insufficient reconciled candles');
+              const visible=chart.timeScale().getVisibleLogicalRange();
+              const old=data.bars;
+              const span=visible?visible.to-visible.from:null;
+              const atEnd=visible&&visible.to>=old.length-0.5;
+              const anchor=visible&&old[Math.max(0,Math.min(old.length-1,Math.floor(visible.to)))];
+              const fraction=visible?visible.to-Math.floor(visible.to):0;
+              data.bars=reconciled;
+              lastHistorySync=Date.now();
+              lastHistoryError='';
+              main.setData(data.style==='Candles'?data.bars:
+                data.bars.map(b=>({time:b.time,value:b.close})));
+              redrawOverlays();
+              updatePremiumDiscount();
+              if(visible && span>0){
+                let to=data.bars.length-1+(visible.to-(old.length-1));
+                if(!atEnd && anchor){
+                  const index=data.bars.findIndex(b=>b.time===anchor.time);
+                  if(index>=0) to=index+fraction;
+                }
+                chart.timeScale().setVisibleLogicalRange({from:to-span,to});
+              }
+              saveView(chart.timeScale().getVisibleLogicalRange());
+            }catch(err){
+              // WebSocket ticks continue even when the browser blocks REST (CORS).
+              lastHistoryError=String(err && err.message || err);
+              if(!lastTickSeconds) status('HISTORY UNAVAILABLE · waiting for live ticks');
+            }finally{polling=false;}
+          }
+          connectLive();
+          pollCandles();
+          setInterval(pollCandles,30000);
+          setInterval(()=>{
+            if(!document.hidden && lastTickSeconds && Date.now()/1000-lastTickSeconds>20)
+              status('STALE · reconnecting');
+            if(!document.hidden && (!liveSocket||liveSocket.readyState>1)) connectLive();
+          },5000);
+          window.addEventListener('pagehide',()=>{
+            closedByPage=true;clearTimeout(reconnectTimer);
+            if(liveSocket) liveSocket.close();
+          });
+          root.addEventListener('contextmenu',e=>e.preventDefault());
+        } catch(e){error.style.display='block';error.textContent='Chart error: '+e.message;}
+        </script></body></html>"""
+        chart_html = chart_html.replace("__PAYLOAD__", chart_data).replace("__TIMEFRAME__", timeframe)
+        components.html(chart_html, height=308, scrolling=False)
+    except Exception as exc:
+        st.warning(f"BTC chart feed temporarily unavailable: {type(exc).__name__}")
+
+render_independent_btc_chart()
+
+
+@_fragment(run_every=live_run_every)
+def render_live_dashboard():
+    try:
+        _render_live_dashboard_inner()
+        st.session_state["_last_live_render_ok"] = time.time()
+        st.session_state.pop("_last_live_render_error", None)
+    except Exception as exc:
+        # Never let a transient API/data-shape hiccup take down the entire mobile app.
+        # The fragment will retry automatically on the next interval.
+        st.session_state["_last_live_render_error"] = f"{type(exc).__name__}: {exc}"
+        st.warning("Live data hit a temporary refresh error. Keeping the app open and retrying automatically…")
+        last_ok = st.session_state.get("_last_live_render_ok")
+        if last_ok:
+            st.caption(f"Last successful live render: {max(0, int(time.time()-float(last_ok)))}s ago")
+        with st.expander("Technical detail", expanded=False):
+            st.code(st.session_state["_last_live_render_error"])
+
+render_live_dashboard()
++
+                value.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+              if(progress<1) tickerAnimation=requestAnimationFrame(frame);
+              else {displayedTickerPrice=price;tickerAnimation=null;}
+            }
+            tickerAnimation=requestAnimationFrame(frame);
+          }
           function redrawOverlays(){
             emaSeries.forEach((series,i)=>{
               const period=i===0?5:15, alpha=2/(period+1);
