@@ -4330,7 +4330,11 @@ def render_independent_btc_chart():
             const priorPrice=lastTickPrice;
             lastTickPrice=price;
             lastTickSeconds=timestamp;
-            status('LIVE ·           }
+            status('LIVE ' + String.fromCharCode(36) + price.toFixed(2));
+            statusNode.style.fontVariantNumeric='tabular-nums';
+            statusNode.style.color=priorPrice===null?'#d9e3f1':(price>=priorPrice?'#6ee7b7':'#fda4af');
+            statusNode.style.borderColor=priorPrice===null?'#56303a':(price>=priorPrice?'#236b55':'#7f3445');
+          }
           function connectLive(){
             if(closedByPage || (liveSocket && (liveSocket.readyState===0||liveSocket.readyState===1))) return;
             try{
