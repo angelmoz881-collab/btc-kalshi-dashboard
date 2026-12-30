@@ -2337,10 +2337,10 @@ with st.sidebar:
         "Analysis update speed",
         ["Fast · 5s", "Balanced · 10s", "Eco · 15s", "Paused"],
         index=0,
-        help="Defaults to a 5-second analysis refresh. BTC spot and Kalshi quotes have separate refresh schedules; the chart price itself streams directly over a browser WebSocket.",
+        help="Predictions/whale analysis update in their own fragment. BTC spot and Kalshi quotes have separate refresh schedules; the chart uses a browser WebSocket.",
     )
     live_run_every = {"Fast · 5s": 5, "Balanced · 10s": 10, "Eco · 15s": 15, "Paused": None}[refresh_mode]
-    st.caption("Automatic updates: live BTC chart on WebSocket ticks; BTC spot cache refreshes every 1s when requested; Kalshi quotes every 4s; analysis defaults to every 5s. Countdown updates each second.")
+    st.caption("Automatic updates: BTC chart ticker streams directly from Coinbase; spot strip refreshes every 2s; Kalshi quotes every 4s; analysis defaults to every 5s. Countdown updates each second.")
     st.markdown("---")
     st.markdown("**Signal controls**")
     min_edge = st.slider("Minimum model edge (percentage points)", 1, 20, 5)
@@ -4013,8 +4013,7 @@ def render_independent_btc_chart():
         #pd-discount .pd-label{color:#6ee7b7}
         #pd-equilibrium-label{position:absolute;right:5px;top:-16px;color:#e2e8f0;background:#0b0b11cc;padding:1px 4px;border-radius:3px;font-size:10px}
         #status{position:absolute;top:9px;left:12px;pointer-events:none;background:#120e16d9;
-          border:1px solid #56303a;border-radius:8px;padding:6px 9px;font-size:12px;z-index:2;
-          transition:color .16s ease,border-color .16s ease}
+          border:1px solid #56303a;border-radius:8px;padding:6px 9px;font-size:12px;z-index:2}
         #reset-view{position:absolute;top:9px;right:70px;z-index:3;background:#211925;color:#d9e3f1;border:1px solid #56303a;border-radius:6px;padding:5px 8px;cursor:pointer}
         #error{color:#ff9eaa;padding:15px;display:none}
         </style></head><body>
@@ -4283,26 +4282,8 @@ def render_independent_btc_chart():
           let liveSocket=null, reconnectTimer=null, closedByPage=false;
           let polling=false, lastHistorySync=0, lastHistoryError='';
           let lastTickSeconds=0, lastTickPrice=null;
-          let displayedTickerPrice=null, tickerAnimation=null;
-          function status(message){
-            statusNode.textContent='COINBASE BTC/USD · '+data.timeframe+' · '+message;
-            statusNode.style.color='#d9e3f1';
-            statusNode.style.borderColor='#56303a';
-          }
-          // Smooth visible quote interpolation is display-only; candle data and
-          // model calculations continue to use the actual exchange ticks.
-          function showLiveTicker(price){
-            const start=displayedTickerPrice===null?price:displayedTickerPrice;
-            const direction=price>=start?'up':'down';
-            const began=performance.now(), duration=180;
-            if(tickerAnimation) cancelAnimationFrame(tickerAnimation);
-            statusNode.style.color=direction==='up'?'#6ee7b7':'#fda4af';
-            statusNode.style.borderColor=direction==='up'?'#236b55':'#7f3445';
-            function frame(now){
-              const progress=Math.min(1,(now-began)/duration);
-              const eased=1-Math.pow(1-progress,3);
-              const value=start+(price-start)*eased;
-              statusNode.textContent='COINBASE BTC/USD · '+data.timeframe+' · LIVE           function redrawOverlays(){
+          function status(message){statusNode.textContent='COINBASE BTC/USD · '+data.timeframe+' · '+message;}
+          function redrawOverlays(){
             emaSeries.forEach((series,i)=>{
               const period=i===0?5:15, alpha=2/(period+1);
               let average=null;
@@ -4346,10 +4327,10 @@ def render_independent_btc_chart():
             redrawOverlays();
             updatePremiumDiscount();
             if(newBucket) saveView(chart.timeScale().getVisibleLogicalRange());
+            const priorPrice=lastTickPrice;
             lastTickPrice=price;
             lastTickSeconds=timestamp;
-            showLiveTicker(price);
-          }
+            status('LIVE ·           }
           function connectLive(){
             if(closedByPage || (liveSocket && (liveSocket.readyState===0||liveSocket.readyState===1))) return;
             try{
@@ -4507,60 +4488,10 @@ def render_live_dashboard():
             st.code(st.session_state["_last_live_render_error"])
 
 render_live_dashboard()
-+
-                value.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
-              if(progress<1) tickerAnimation=requestAnimationFrame(frame);
-              else {displayedTickerPrice=price;tickerAnimation=null;}
-            }
-            tickerAnimation=requestAnimationFrame(frame);
-          }
-          function redrawOverlays(){
-            emaSeries.forEach((series,i)=>{
-              const period=i===0?5:15, alpha=2/(period+1);
-              let average=null;
-              const points=data.bars.map(b=>{
-                average=average===null?b.close:alpha*b.close+(1-alpha)*average;
-                return {time:b.time,value:average};
-              });
-              series.setData(points);
-            });
-          }
-          function updateFromTrade(price,timestamp){
-            if(!Number.isFinite(price)||price<=0||!Number.isFinite(timestamp)) return;
-            const t=Math.floor(timestamp/bucketSec)*bucketSec;
-            const bars=data.bars;
-            const last=bars[bars.length-1];
-            // Ignore duplicated/out-of-order ticker messages; don't rewrite a newer close.
-            if(!last||t<last.time||timestamp<lastTickSeconds) return;
-            const newBucket=t>last.time;
-            const previous=newBucket?chart.timeScale().getVisibleLogicalRange():null;
-            const oldCount=bars.length;
-            if(newBucket){
-              const next={time:t,open:last.close,high:Math.max(last.close,price),
-                low:Math.min(last.close,price),close:price};
-              bars.push(next);
-              if(bars.length>300) bars.shift();
-              // update() appends a new candle without resetting the complete series.
-              main.update(data.style==='Candles'?next:{time:t,value:price});
-              if(previous){
-                const span=previous.to-previous.from;
-                const viewingLatest=previous.to>=oldCount-0.5;
-                const shifted=bars.length===oldCount?1:0;
-                const to=viewingLatest?previous.to+1-shifted:previous.to-shifted;
-                if(span>0) chart.timeScale().setVisibleLogicalRange({from:to-span,to});
-              }
-            }else{
-              last.high=Math.max(last.high,price);
-              last.low=Math.min(last.low,price);
-              last.close=price;
-              main.update(data.style==='Candles'?last:{time:t,value:price});
-            }
-            redrawOverlays();
-            updatePremiumDiscount();
-            if(newBucket) saveView(chart.timeScale().getVisibleLogicalRange());
-            lastTickPrice=price;
-            lastTickSeconds=timestamp;
-            status('LIVE · $'+price.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}));
++price.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}));
+            statusNode.style.fontVariantNumeric='tabular-nums';
+            statusNode.style.color=priorPrice===null?'#d9e3f1':(price>=priorPrice?'#6ee7b7':'#fda4af');
+            statusNode.style.borderColor=priorPrice===null?'#56303a':(price>=priorPrice?'#236b55':'#7f3445');
           }
           function connectLive(){
             if(closedByPage || (liveSocket && (liveSocket.readyState===0||liveSocket.readyState===1))) return;
