@@ -4002,13 +4002,22 @@ def render_independent_btc_chart():
         <style>
         html,body{margin:0;background:#0b0b11;color:#d9e3f1;font-family:system-ui;overflow:hidden}
         #frame{position:relative;width:100%;height:300px;overflow:hidden}
-        #chart{width:100%;height:300px;touch-action:none;overscroll-behavior:contain}
+        #chart{position:relative;z-index:0;width:100%;height:300px;touch-action:none;overscroll-behavior:contain}
+        #pd-zones{position:absolute;inset:0 58px 0 0;z-index:1;pointer-events:none;overflow:hidden}
+        .pd-zone{position:absolute;left:0;right:0;display:none;box-sizing:border-box}
+        #pd-premium{background:rgba(251,113,133,.105);border-top:1px solid rgba(251,113,133,.42)}
+        #pd-discount{background:rgba(52,211,153,.105);border-bottom:1px solid rgba(52,211,153,.42)}
+        #pd-equilibrium{position:absolute;left:0;right:0;height:0;border-top:1px dashed rgba(226,232,240,.8);display:none}
+        .pd-label{position:absolute;left:8px;top:5px;font-size:10px;font-weight:700;letter-spacing:.08em;text-shadow:0 1px 3px #000}
+        #pd-premium .pd-label{color:#fda4af}
+        #pd-discount .pd-label{color:#6ee7b7}
+        #pd-equilibrium-label{position:absolute;right:5px;top:-16px;color:#e2e8f0;background:#0b0b11cc;padding:1px 4px;border-radius:3px;font-size:10px}
         #status{position:absolute;top:9px;left:12px;pointer-events:none;background:#120e16d9;
           border:1px solid #56303a;border-radius:8px;padding:6px 9px;font-size:12px;z-index:2}
         #reset-view{position:absolute;top:9px;right:70px;z-index:3;background:#211925;color:#d9e3f1;border:1px solid #56303a;border-radius:6px;padding:5px 8px;cursor:pointer}
         #error{color:#ff9eaa;padding:15px;display:none}
         </style></head><body>
-        <div id="frame"><button id="reset-view" type="button">Reset view</button><div id="status">COINBASE BTC/USD · __TIMEFRAME__</div><div id="chart"></div><div id="error"></div></div>
+        <div id="frame"><button id="reset-view" type="button">Reset view</button><div id="status">COINBASE BTC/USD · __TIMEFRAME__</div><div id="chart"></div><div id="pd-zones"><div id="pd-premium" class="pd-zone"><span class="pd-label">PREMIUM</span></div><div id="pd-discount" class="pd-zone"><span class="pd-label">DISCOUNT</span></div><div id="pd-equilibrium"><span id="pd-equilibrium-label">EQUILIBRIUM · 50%</span></div></div><div id="error"></div></div>
         <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
         <script>
         const data=__PAYLOAD__;
@@ -4077,6 +4086,53 @@ def render_independent_btc_chart():
               });
           }
           setLevels(data.support,data.resistance);
+
+          // ICT Premium/Discount from the latest confirmed swing high/low.
+          // A pivot is confirmed only after two candles have formed to its right.
+          const premiumNode=document.getElementById('pd-premium');
+          const discountNode=document.getElementById('pd-discount');
+          const equilibriumNode=document.getElementById('pd-equilibrium');
+          function calculateDealingRange(rows){
+            if(!Array.isArray(rows)||rows.length<12) return null;
+            const start=Math.max(2,rows.length-160), end=rows.length-2;
+            let swingHigh=null,swingLow=null;
+            for(let i=start;i<end;i++){
+              const b=rows[i], left=rows.slice(i-2,i), right=rows.slice(i+1,i+3);
+              if(left.every(x=>b.high>=x.high)&&right.every(x=>b.high>x.high))
+                swingHigh={price:b.high,index:i};
+              if(left.every(x=>b.low<=x.low)&&right.every(x=>b.low<x.low))
+                swingLow={price:b.low,index:i};
+            }
+            if(!swingHigh||!swingLow||!Number.isFinite(swingHigh.price)||
+               !Number.isFinite(swingLow.price)||swingHigh.price<=swingLow.price) return null;
+            return {high:swingHigh.price,low:swingLow.price,mid:(swingHigh.price+swingLow.price)/2};
+          }
+          function updatePremiumDiscount(){
+            const range=calculateDealingRange(data.bars);
+            if(!range){
+              premiumNode.style.display='none';discountNode.style.display='none';
+              equilibriumNode.style.display='none';return;
+            }
+            const yHigh=main.priceToCoordinate(range.high);
+            const yMid=main.priceToCoordinate(range.mid);
+            const yLow=main.priceToCoordinate(range.low);
+            if(![yHigh,yMid,yLow].every(Number.isFinite)){
+              premiumNode.style.display='none';discountNode.style.display='none';
+              equilibriumNode.style.display='none';return;
+            }
+            premiumNode.style.display='block';
+            premiumNode.style.top=Math.min(yHigh,yMid)+'px';
+            premiumNode.style.height=Math.abs(yMid-yHigh)+'px';
+            discountNode.style.display='block';
+            discountNode.style.top=Math.min(yMid,yLow)+'px';
+            discountNode.style.height=Math.abs(yLow-yMid)+'px';
+            equilibriumNode.style.display='block';
+            equilibriumNode.style.top=yMid+'px';
+          }
+          updatePremiumDiscount();
+          chart.timeScale().subscribeVisibleLogicalRangeChange(updatePremiumDiscount);
+          if(typeof main.subscribeDataChanged==='function') main.subscribeDataChanged(updatePremiumDiscount);
+          window.addEventListener('resize',updatePremiumDiscount);
 
           // Mirror the Python closed-1m-candle swing/range level algorithm.
           // No guessed levels on missing/stale candles; avoid using forming bars.
@@ -4269,6 +4325,7 @@ def render_independent_btc_chart():
               main.update(data.style==='Candles'?last:{time:t,value:price});
             }
             redrawOverlays();
+            updatePremiumDiscount();
             if(newBucket) saveView(chart.timeScale().getVisibleLogicalRange());
             lastTickPrice=price;
             lastTickSeconds=timestamp;
@@ -4374,6 +4431,7 @@ def render_independent_btc_chart():
               main.setData(data.style==='Candles'?data.bars:
                 data.bars.map(b=>({time:b.time,value:b.close})));
               redrawOverlays();
+              updatePremiumDiscount();
               if(visible && span>0){
                 let to=data.bars.length-1+(visible.to-(old.length-1));
                 if(!atEnd && anchor){
