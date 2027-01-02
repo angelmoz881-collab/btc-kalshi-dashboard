@@ -4084,8 +4084,18 @@ def render_independent_btc_chart():
           border:1px solid #56303a;border-radius:8px;padding:6px 9px;font-size:12px;z-index:2}
         #reset-view{position:absolute;top:9px;right:70px;z-index:3;background:#211925;color:#d9e3f1;border:1px solid #56303a;border-radius:6px;padding:5px 8px;cursor:pointer}
         #error{color:#ff9eaa;padding:15px;display:none}
+        #live-hud{position:absolute;z-index:4;right:9px;top:42px;display:flex;gap:7px;align-items:stretch;pointer-events:none}
+        .hud-card{min-width:76px;background:rgba(13,15,23,.91);border:1px solid #354052;border-radius:9px;padding:6px 9px;box-shadow:0 4px 16px #0005}
+        .hud-card small{display:block;color:#8191a8;font-size:9px;letter-spacing:.09em;font-weight:800}
+        .hud-card strong{display:block;color:#e5edf8;font-size:13px;font-variant-numeric:tabular-nums;margin-top:2px}
+        #hud-price.up{color:#6ee7b7}#hud-price.down{color:#fda4af}
+        #hud-change{font-size:10px!important}
+        #hud-candle{color:#fbbf24!important}
+        #live-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:#34d399;margin-right:5px;box-shadow:0 0 0 0 #34d39999;animation:livepulse 1.6s infinite}
+        @keyframes livepulse{0%{box-shadow:0 0 0 0 #34d39999}70%{box-shadow:0 0 0 7px #34d39900}100%{box-shadow:0 0 0 0 #34d39900}}
+        @media(max-width:420px){#live-hud{right:6px;top:42px;gap:4px}.hud-card{min-width:65px;padding:5px 6px}.hud-card strong{font-size:11px}}
         </style></head><body>
-        <div id="frame"><button id="reset-view" type="button">Reset view</button><div id="status">COINBASE BTC/USD · __TIMEFRAME__</div><div id="chart"></div><div id="pd-zones"><div id="pd-premium" class="pd-zone"><span class="pd-label">PREMIUM</span></div><div id="pd-discount" class="pd-zone"><span class="pd-label">DISCOUNT</span></div><div id="pd-equilibrium"><span id="pd-equilibrium-label">EQUILIBRIUM · 50%</span></div></div><div id="error"></div></div>
+        <div id="frame"><button id="reset-view" type="button">Reset view</button><div id="status"><span id="live-dot"></span>COINBASE BTC/USD · __TIMEFRAME__</div><div id="live-hud"><div class="hud-card"><small>LIVE PRICE</small><strong id="hud-price">Waiting…</strong><strong id="hud-change">Connecting</strong></div><div class="hud-card"><small>NEXT CANDLE</small><strong id="hud-candle">--:--</strong></div></div><div id="chart"></div><div id="pd-zones"><div id="pd-premium" class="pd-zone"><span class="pd-label">PREMIUM</span></div><div id="pd-discount" class="pd-zone"><span class="pd-label">DISCOUNT</span></div><div id="pd-equilibrium"><span id="pd-equilibrium-label">EQUILIBRIUM · 50%</span></div></div><div id="error"></div></div>
         <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
         <script>
         const data=__PAYLOAD__;
@@ -4347,6 +4357,9 @@ def render_independent_btc_chart():
           // a Streamlit rerun. REST candles reconcile history less frequently.
           const bucketSec=({'1m':60,'5m':300,'15m':900,'30m':1800,'1h':3600})[data.timeframe]||60;
           const statusNode=document.getElementById('status');
+          const hudPrice=document.getElementById('hud-price');
+          const hudChange=document.getElementById('hud-change');
+          const hudCandle=document.getElementById('hud-candle');
           let liveSocket=null, reconnectTimer=null, closedByPage=false;
           let polling=false, lastHistorySync=0, lastHistoryError='';
           let lastTickSeconds=0, lastTickPrice=null;
@@ -4398,10 +4411,183 @@ def render_independent_btc_chart():
             const priorPrice=lastTickPrice;
             lastTickPrice=price;
             lastTickSeconds=timestamp;
-            status('LIVE ' + String.fromCharCode(36) + price.toFixed(2));
+            status('LIVE · '+String.fromCharCode(36)+price.toFixed(2));
             statusNode.style.fontVariantNumeric='tabular-nums';
             statusNode.style.color=priorPrice===null?'#d9e3f1':(price>=priorPrice?'#6ee7b7':'#fda4af');
             statusNode.style.borderColor=priorPrice===null?'#56303a':(price>=priorPrice?'#236b55':'#7f3445');
+            hudPrice.textContent='          }
+          function connectLive(){
+            if(closedByPage || (liveSocket && (liveSocket.readyState===0||liveSocket.readyState===1))) return;
+            try{
+              const socket=new WebSocket('wss://ws-feed.exchange.coinbase.com');
+              liveSocket=socket;
+              socket.onopen=()=>{
+                socket.send(JSON.stringify({type:'subscribe',product_ids:['BTC-USD'],channels:['ticker']}));
+                status('CONNECTED · awaiting ticks');
+              };
+              socket.onmessage=event=>{
+                try{
+                  const msg=JSON.parse(event.data);
+                  if(msg.type!=='ticker'||msg.product_id!=='BTC-USD') return;
+                  const p=Number(msg.price), t=Date.parse(msg.time)/1000;
+                  updateFromTrade(p,t);
+                }catch(_){}
+              };
+              socket.onerror=()=>{status('RECONNECTING');};
+              socket.onclose=()=>{
+                liveSocket=null;
+                if(!closedByPage){
+                  status('RECONNECTING');
+                  clearTimeout(reconnectTimer);
+                  reconnectTimer=setTimeout(connectLive,3000);
+                }
+              };
+            }catch(_){
+              status('RECONNECTING');
+              reconnectTimer=setTimeout(connectLive,5000);
+            }
+          }
+          async function pollCandles(){
+            if(polling || document.hidden) return;
+            polling=true;
+            try{
+              // Fetch recent closed candles to synchronize the bars after missing ticks.
+              const controller=new AbortController();
+              const timeout=setTimeout(()=>controller.abort(),10000);
+              let raw;
+              try{
+                const response=await fetch(
+                  'https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=60',
+                  {cache:'no-store',signal:controller.signal});
+                if(!response.ok) throw new Error('Candle HTTP '+response.status);
+                raw=await response.json();
+              }finally{clearTimeout(timeout);}
+              if(!Array.isArray(raw)||raw.length<2) throw new Error('Candle history unavailable');
+              const minuteBars=raw.map(row=>({
+                time:Number(row[0]),low:Number(row[1]),high:Number(row[2]),
+                open:Number(row[3]),close:Number(row[4])
+              })).filter(b=>[b.time,b.low,b.high,b.open,b.close].every(Number.isFinite))
+                .sort((a,b)=>a.time-b.time);
+              const levels=calculateLevels(minuteBars);
+              if(levels) setLevels(levels.support,levels.resistance);
+              const grouped=new Map();
+              for(const b of minuteBars){
+                const t=Math.floor(b.time/bucketSec)*bucketSec;
+                if(!grouped.has(t)) grouped.set(t,{time:t,open:b.open,high:b.high,low:b.low,close:b.close});
+                else{
+                  const bar=grouped.get(t);
+                  bar.high=Math.max(bar.high,b.high);
+                  bar.low=Math.min(bar.low,b.low);
+                  bar.close=b.close;
+                }
+              }
+              const snapshot=[...grouped.values()].sort((a,b)=>a.time-b.time);
+              if(snapshot.length<2) throw new Error('Insufficient historical candles');
+              // Merge by candle timestamp. Preserve old history, since Coinbase REST
+              // may only return a shorter window (especially on 15m/1h charts).
+              // Keep the most recent ticker close instead of reverting to delayed REST.
+              const merged=new Map(data.bars.map(b=>[b.time,{...b}]));
+              const liveBucket=lastTickSeconds>0
+                ?Math.floor(lastTickSeconds/bucketSec)*bucketSec:null;
+              for(const bar of snapshot){
+                const prior=merged.get(bar.time);
+                if(bar.time===liveBucket && prior){
+                  merged.set(bar.time,{
+                    ...bar, high:Math.max(bar.high,prior.high),
+                    low:Math.min(bar.low,prior.low),close:lastTickPrice
+                  });
+                }else if(bar.time!==liveBucket){
+                  merged.set(bar.time,bar);
+                }else{
+                  merged.set(bar.time,bar);
+                }
+              }
+              const reconciled=[...merged.values()].sort((a,b)=>a.time-b.time).slice(-300);
+              if(reconciled.length<2) throw new Error('Insufficient reconciled candles');
+              const visible=chart.timeScale().getVisibleLogicalRange();
+              const old=data.bars;
+              const span=visible?visible.to-visible.from:null;
+              const atEnd=visible&&visible.to>=old.length-0.5;
+              const anchor=visible&&old[Math.max(0,Math.min(old.length-1,Math.floor(visible.to)))];
+              const fraction=visible?visible.to-Math.floor(visible.to):0;
+              data.bars=reconciled;
+              lastHistorySync=Date.now();
+              lastHistoryError='';
+              main.setData(data.style==='Candles'?data.bars:
+                data.bars.map(b=>({time:b.time,value:b.close})));
+              redrawOverlays();
+              updatePremiumDiscount();
+              if(visible && span>0){
+                let to=data.bars.length-1+(visible.to-(old.length-1));
+                if(!atEnd && anchor){
+                  const index=data.bars.findIndex(b=>b.time===anchor.time);
+                  if(index>=0) to=index+fraction;
+                }
+                chart.timeScale().setVisibleLogicalRange({from:to-span,to});
+              }
+              saveView(chart.timeScale().getVisibleLogicalRange());
+            }catch(err){
+              // WebSocket ticks continue even when the browser blocks REST (CORS).
+              lastHistoryError=String(err && err.message || err);
+              if(!lastTickSeconds) status('HISTORY UNAVAILABLE · waiting for live ticks');
+            }finally{polling=false;}
+          }
+          function updateCandleClock(){
+            const now=Math.floor(Date.now()/1000);
+            const remaining=Math.max(0,bucketSec-(now%bucketSec));
+            const mm=String(Math.floor(remaining/60)).padStart(2,'0');
+            const ss=String(remaining%60).padStart(2,'0');
+            hudCandle.textContent=mm+':'+ss;
+            hudCandle.style.color=remaining<=10?'#fb7185':'#fbbf24';
+          }
+          updateCandleClock();
+          setInterval(updateCandleClock,250);
+          connectLive();
+          pollCandles();
+          setInterval(pollCandles,30000);
+          setInterval(()=>{
+            if(!document.hidden && lastTickSeconds && Date.now()/1000-lastTickSeconds>20)
+              status('STALE · reconnecting');
+            if(!document.hidden && (!liveSocket||liveSocket.readyState>1)) connectLive();
+          },5000);
+          window.addEventListener('pagehide',()=>{
+            closedByPage=true;clearTimeout(reconnectTimer);
+            if(liveSocket) liveSocket.close();
+          });
+          root.addEventListener('contextmenu',e=>e.preventDefault());
+        } catch(e){error.style.display='block';error.textContent='Chart error: '+e.message;}
+        </script></body></html>"""
+        chart_html = chart_html.replace("__PAYLOAD__", chart_data).replace("__TIMEFRAME__", timeframe)
+        components.html(chart_html, height=308, scrolling=False)
+    except Exception as exc:
+        st.warning(f"BTC chart feed temporarily unavailable: {type(exc).__name__}")
+
+render_independent_btc_chart()
+
+
+@_fragment(run_every=live_run_every)
+def render_live_dashboard():
+    try:
+        _render_live_dashboard_inner()
+        st.session_state["_last_live_render_ok"] = time.time()
+        st.session_state.pop("_last_live_render_error", None)
+    except Exception as exc:
+        # Never let a transient API/data-shape hiccup take down the entire mobile app.
+        # The fragment will retry automatically on the next interval.
+        st.session_state["_last_live_render_error"] = f"{type(exc).__name__}: {exc}"
+        st.warning("Live data hit a temporary refresh error. Keeping the app open and retrying automatically…")
+        last_ok = st.session_state.get("_last_live_render_ok")
+        if last_ok:
+            st.caption(f"Last successful live render: {max(0, int(time.time()-float(last_ok)))}s ago")
+        with st.expander("Technical detail", expanded=False):
+            st.code(st.session_state["_last_live_render_error"])
+
+render_live_dashboard()
++price.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+            hudPrice.className=priorPrice===null?'':(price>=priorPrice?'up':'down');
+            const move=priorPrice===null?0:price-priorPrice;
+            hudChange.textContent=priorPrice===null?'LIVE TICK':(move>=0?'▲ +':'▼ ')+move.toFixed(2)+' since tick';
+            hudChange.style.color=priorPrice===null?'#9aa9bd':(move>=0?'#6ee7b7':'#fda4af');
           }
           function connectLive(){
             if(closedByPage || (liveSocket && (liveSocket.readyState===0||liveSocket.readyState===1))) return;
