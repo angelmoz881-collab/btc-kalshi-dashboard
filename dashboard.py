@@ -4415,7 +4415,12 @@ def render_independent_btc_chart():
             statusNode.style.fontVariantNumeric='tabular-nums';
             statusNode.style.color=priorPrice===null?'#d9e3f1':(price>=priorPrice?'#6ee7b7':'#fda4af');
             statusNode.style.borderColor=priorPrice===null?'#56303a':(price>=priorPrice?'#236b55':'#7f3445');
-            hudPrice.textContent='          }
+            hudPrice.textContent='$'+price.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+            hudPrice.className=priorPrice===null?'':(price>=priorPrice?'up':'down');
+            const move=priorPrice===null?0:price-priorPrice;
+            hudChange.textContent=priorPrice===null?'LIVE TICK':(move>=0?'▲ +':'▼ ')+move.toFixed(2)+' since tick';
+            hudChange.style.color=priorPrice===null?'#9aa9bd':(move>=0?'#6ee7b7':'#fda4af');
+          }
           function connectLive(){
             if(closedByPage || (liveSocket && (liveSocket.readyState===0||liveSocket.readyState===1))) return;
             try{
