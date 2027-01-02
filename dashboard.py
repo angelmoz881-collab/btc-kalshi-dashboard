@@ -86,6 +86,21 @@ hr {border-color:#3b222b!important}
 .market-strip strong{display:block;color:#eff6ff;font-family:'Space Grotesk',sans-serif;font-size:1.03rem;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .market-strip span{display:block;color:#9fb2c8;font-size:.61rem;margin-top:2px;white-space:nowrap}
 .compact-status{border:1px solid #4c2932;background:#15111a;border-radius:9px;padding:6px 9px;margin:3px 0 6px;color:#b8c8dc;font-size:.68rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* Living market desk: motion is decorative; all words are derived from live engine state. */
+.live-brain{position:relative;overflow:hidden;border:1px solid #29445a;border-radius:15px;padding:13px 15px;margin:7px 0 12px;background:linear-gradient(112deg,rgba(12,29,43,.98),rgba(19,17,30,.98));box-shadow:0 8px 28px rgba(0,0,0,.18)}
+.live-brain:before{content:"";position:absolute;inset:0 auto 0 0;width:3px;background:linear-gradient(#55e6b0,#4b9cff);opacity:.9}
+.live-brain-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.live-brain-label{font-size:.62rem;letter-spacing:.16em;font-weight:900;color:#8ea9c5}
+.live-brain-pulse{display:inline-block;width:7px;height:7px;border-radius:50%;background:#54e5ad;box-shadow:0 0 0 0 rgba(84,229,173,.55);animation:brainPulse 1.8s infinite}
+.live-brain-mood{font-family:'Space Grotesk',sans-serif;font-size:clamp(1rem,2.6vw,1.35rem);font-weight:800;letter-spacing:-.025em;color:#eaf4ff;margin:8px 0 4px}
+.live-brain-copy{font-size:.78rem;line-height:1.48;color:#b4c5d8;max-width:920px}
+.live-brain-foot{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}
+.live-brain-chip{border:1px solid #29445a;background:rgba(26,49,70,.7);border-radius:20px;padding:4px 8px;color:#9eb5cc;font-size:.61rem;font-weight:700}
+@keyframes brainPulse{0%{box-shadow:0 0 0 0 rgba(84,229,173,.5)}70%{box-shadow:0 0 0 7px rgba(84,229,173,0)}100%{box-shadow:0 0 0 0 rgba(84,229,173,0)}}
+@media(prefers-reduced-motion:reduce){.live-brain-pulse{animation:none}}
+@media(max-width:650px){.live-brain{padding:9px 11px;margin:4px 0 7px;border-radius:11px}.live-brain-copy{font-size:.7rem}.live-brain-mood{font-size:1rem}.live-brain-chip{font-size:.56rem;padding:3px 6px}}
+
 @media(max-width:650px){
   .block-container{padding:.3rem .42rem .8rem!important}
   .hero{padding:7px 10px!important;border-radius:10px!important;margin-bottom:4px!important}
@@ -2997,6 +3012,59 @@ def _render_live_dashboard_inner():
     # Once the market settles, refresh_learning_outcomes supplies the official YES/NO
     # label and the next model fit can learn from the mistake or correct call.
     learning_history, _learning_added = record_learning_snapshot(learning_history, active_ticker, engine, candle_engine)
+
+    # A compact live narrator makes the dashboard feel active without inventing signals.
+    # Every statement below is selected from existing model/feed state; stale data wins.
+    def render_market_personality():
+        radar = engine.get("scalp_pressure") or {}
+        prob = engine.get("prob_above")
+        confidence = engine.get("confidence")
+        direction = str(engine.get("outcome") or "UNCERTAIN").upper()
+        stale = bool(candle_feed_stale or spot_feed_stale or kalshi_stale)
+        if stale:
+            mood = "FEED CHECK · HOLDING THE LINE"
+            narration = "One or more feeds are delayed. I'm keeping the last confirmed context visible, but I won't dress stale data up as a fresh setup. Waiting for the feeds to reconnect."
+            tone = "DATA QUALITY"
+        elif scalp_exit and scalp_exit.get("actionable"):
+            mood = "POSITION MANAGEMENT · EYES ON THE EXIT"
+            narration = str(scalp_exit.get("status") or "Position review is active.") + ". " + str(scalp_exit.get("reason") or "Review the live bid and net outcome before acting.")
+            tone = "POSITION WATCH"
+        elif scalp_watch and scalp_watch.get("side"):
+            mood = "SETUP FORMING · " + str(scalp_watch.get("side")).upper() + " WATCH"
+            narration = str(scalp_watch.get("reason") or "Entry conditions are being monitored.") + " This is a watch signal, not a confirmed edge or an instruction to place an order."
+            tone = "SCALP WATCH"
+        elif radar.get("bias") in ("BUYERS", "SELLERS"):
+            mood = str(radar.get("bias")).upper() + " SHOWING UP IN THE TAPE"
+            narration = str(radar.get("status") or "Observed trade flow is leaning one way.") + " I'm watching whether price confirms that pressure instead of treating flow alone as a trade."
+            tone = "FLOW READ"
+        else:
+            mood = "MARKET IS STILL DECIDING"
+            narration = "No clean scalp trigger is confirmed right now. I'm watching price structure, observed trade pressure and the Kalshi book for agreement before changing the read."
+            tone = "WAIT MODE"
+        if prob is not None:
+            try:
+                narration += f" The 15-minute model currently estimates {float(prob)*100:.1f}% probability ABOVE the strike; that is a model estimate, not certainty."
+            except (TypeError, ValueError):
+                pass
+        chips = [tone, "15M OUTCOME: " + direction]
+        if confidence is not None:
+            try:
+                chips.append(f"MODEL CONFIDENCE {float(confidence):.0f}%")
+            except (TypeError, ValueError):
+                pass
+        st.markdown(
+            '<div class="live-brain"><div class="live-brain-top">'
+            '<span class="live-brain-label">₿ LIVE MARKET NARRATOR</span>'
+            '<span class="live-brain-label"><i class="live-brain-pulse"></i> &nbsp; WATCHING</span></div>'
+            f'<div class="live-brain-mood">{html.escape(mood)}</div>'
+            f'<div class="live-brain-copy">{html.escape(narration)}</div>'
+            '<div class="live-brain-foot">' + ''.join(
+                f'<span class="live-brain-chip">{html.escape(str(chip))}</span>' for chip in chips
+            ) + '</div></div>',
+            unsafe_allow_html=True,
+        )
+
+    render_market_personality()
 
     # Compact mobile navigation. Hourly price forecasting is isolated from the
     # 15-minute Kalshi flow so longer-horizon estimates do not blur the scalp view.
